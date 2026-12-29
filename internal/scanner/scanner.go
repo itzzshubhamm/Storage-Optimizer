@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -15,8 +16,12 @@ import (
 
 // Scanner traverses directories and aggregates storage metrics.
 type Scanner struct {
-	topN       int
-	onProgress func(Progress)
+	scanID           uint64
+	topN             int
+	progressInterval time.Duration
+	onProgress       func(Progress)
+	sink             EntrySink
+	now              func() time.Time
 }
 
 // New creates a Scanner with the provided options.
@@ -25,9 +30,17 @@ func New(opts ScanOptions) *Scanner {
 	if topN <= 0 {
 		topN = DefaultTopN
 	}
+	interval := opts.ProgressInterval
+	if interval <= 0 {
+		interval = DefaultProgressInterval
+	}
 	return &Scanner{
-		topN:       topN,
-		onProgress: opts.OnProgress,
+		scanID:           opts.ScanID,
+		topN:             topN,
+		progressInterval: interval,
+		onProgress:       opts.OnProgress,
+		sink:             opts.Sink,
+		now:              time.Now,
 	}
 }
 
@@ -38,9 +51,10 @@ func (s *Scanner) Scan(ctx context.Context, root string) (ScanResult, error) {
 	}
 
 	startedAt := time.Now()
-	cleanRoot, err := validateRootPath(root)
+	cleanRoot, err := ValidateRootPath(root)
 	if err != nil {
 		return ScanResult{
+			ScanID:      s.scanID,
 			RootPath:    root,
 			StartedAt:   startedAt,
 			CompletedAt: time.Now(),
@@ -48,6 +62,7 @@ func (s *Scanner) Scan(ctx context.Context, root string) (ScanResult, error) {
 	}
 
 	result := ScanResult{
+		ScanID:       s.scanID,
 		RootPath:     cleanRoot,
 		StartedAt:    startedAt,
 		LargestFiles: make([]FileInfo, 0),
@@ -60,7 +75,7 @@ func (s *Scanner) Scan(ctx context.Context, root string) (ScanResult, error) {
 		return result, ctx.Err()
 	}
 
-	w := newWalker(cleanRoot, s.topN, s.onProgress)
+	w := newWalker(s.scanID, cleanRoot, s.topN, s.progressInterval, s.onProgress, s.sink, s.now)
 	walkErr := w.walk(ctx)
 
 	w.finalize(&result)
@@ -79,7 +94,9 @@ func (s *Scanner) Scan(ctx context.Context, root string) (ScanResult, error) {
 	return result, nil
 }
 
-func validateRootPath(root string) (string, error) {
+// ValidateRootPath normalizes root to a clean absolute path and verifies it
+// exists, is a readable directory, and is not a symlink or irregular entry.
+func ValidateRootPath(root string) (string, error) {
 	trimmed := strings.TrimSpace(root)
 	if trimmed == "" {
 		return "", fmt.Errorf("%w: empty path", ErrInvalidPath)
@@ -90,16 +107,39 @@ func validateRootPath(root string) (string, error) {
 		trimmed += string(filepath.Separator)
 	}
 
-	cleanRoot := filepath.Clean(trimmed)
-	info, err := os.Lstat(cleanRoot)
+	absRoot, err := filepath.Abs(trimmed)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrInvalidPath, err)
 	}
-	if info.Mode()&fs.ModeSymlink != 0 {
+	cleanRoot := filepath.Clean(absRoot)
+
+	info, err := os.Lstat(cleanRoot)
+	if err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			return "", fmt.Errorf("%w: %w", ErrInaccessiblePath, err)
+		}
+		return "", fmt.Errorf("%w: %w", ErrInvalidPath, err)
+	}
+	mode := info.Mode()
+	if mode&fs.ModeSymlink != 0 {
 		return "", fmt.Errorf("%w: root path is a symbolic link or reparse point", ErrInvalidPath)
+	}
+	if mode&fs.ModeIrregular != 0 {
+		return "", fmt.Errorf("%w: root path is an irregular filesystem entry", ErrInvalidPath)
 	}
 	if !info.IsDir() {
 		return "", fmt.Errorf("%w: path is not a directory", ErrInvalidPath)
+	}
+
+	// Verify the root directory itself can be opened and listed.
+	f, err := os.Open(cleanRoot)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrInaccessiblePath, err)
+	}
+	_, readErr := f.Readdirnames(1)
+	_ = f.Close()
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return "", fmt.Errorf("%w: %w", ErrInaccessiblePath, readErr)
 	}
 
 	return cleanRoot, nil

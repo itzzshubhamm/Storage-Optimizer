@@ -17,6 +17,7 @@ export interface FileInfo {
  * Progress reports incremental scan metrics while traversal is running.
  */
 export interface Progress {
+    "scanId": number;
     "currentPath": string;
     "totalFiles": number;
     "totalDirs": number;
@@ -28,6 +29,8 @@ export interface Progress {
  * ScanResult holds aggregated statistics and top-N findings from a scan.
  */
 export interface ScanResult {
+    "scanId": number;
+    "persistedScanId"?: number;
     "rootPath": string;
     "startedAt": string;
     "completedAt": string;

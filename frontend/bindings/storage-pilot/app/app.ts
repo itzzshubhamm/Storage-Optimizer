@@ -12,28 +12,205 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as auth$0 from "../internal/auth/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as cleanup$0 from "../internal/cleanup/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as drives$0 from "../internal/drives/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as duplicates$0 from "../internal/duplicates/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as scanner$0 from "../internal/scanner/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as store$0 from "../internal/store/models.js";
 
 /**
- * CancelScan cancels an in-progress filesystem scan, if any.
+ * CancelDuplicateScan cancels the currently running duplicate-detection job, if any.
+ */
+export function CancelDuplicateScan(): $CancellablePromise<void> {
+    return $Call.ByID(175198668);
+}
+
+/**
+ * CancelScan cancels the currently active filesystem scan, if any.
  */
 export function CancelScan(): $CancellablePromise<void> {
     return $Call.ByID(3476162553);
 }
 
 /**
- * ListDrives returns all accessible logical drives on the system.
+ * ConfirmCleanup executes a previewed cleanup after explicit user confirmation.
+ */
+export function ConfirmCleanup(req: cleanup$0.ConfirmRequest): $CancellablePromise<cleanup$0.Result> {
+    return $Call.ByID(3036273698, req);
+}
+
+/**
+ * FindDuplicates runs staged duplicate detection over an existing persisted scan.
+ */
+export function FindDuplicates(req: duplicates$0.FindRequest): $CancellablePromise<duplicates$0.FindResult> {
+    return $Call.ByID(2874123567, req);
+}
+
+/**
+ * GetAuthState returns the current safe authentication state (no raw tokens).
+ */
+export function GetAuthState(): $CancellablePromise<auth$0.State> {
+    return $Call.ByID(170757257);
+}
+
+/**
+ * GetCategoryStats returns aggregated category statistics for a scan.
+ */
+export function GetCategoryStats(scanID: number): $CancellablePromise<store$0.CategoryStat[] | null> {
+    return $Call.ByID(1225861581, scanID);
+}
+
+/**
+ * GetCleanupCandidates discovers safe temp, cache, and empty-dir cleanup candidates.
+ */
+export function GetCleanupCandidates(scanID: number, maxCandidates: number): $CancellablePromise<cleanup$0.Candidate[] | null> {
+    return $Call.ByID(3970771764, scanID, maxCandidates);
+}
+
+/**
+ * GetCleanupHistory returns paginated cleanup operation history.
+ */
+export function GetCleanupHistory(limit: number, offset: number): $CancellablePromise<store$0.CleanupHistoryPage> {
+    return $Call.ByID(412136982, limit, offset);
+}
+
+/**
+ * GetCleanupPreview validates requested targets and issues a time-limited confirmation token.
+ */
+export function GetCleanupPreview(paths: string[] | null, category: string): $CancellablePromise<cleanup$0.Preview> {
+    return $Call.ByID(1472598738, paths, category);
+}
+
+/**
+ * GetDirectoryChildren returns paginated direct child directories and files.
+ */
+export function GetDirectoryChildren(req: store$0.DirectoryChildrenRequest): $CancellablePromise<store$0.DirectoryChildrenPage> {
+    return $Call.ByID(3132399506, req);
+}
+
+/**
+ * GetDuplicateGroupDetails returns one duplicate group and all its member files.
+ */
+export function GetDuplicateGroupDetails(groupID: number): $CancellablePromise<store$0.DuplicateGroupDetails> {
+    return $Call.ByID(958338028, groupID);
+}
+
+/**
+ * GetDuplicateGroups returns paginated duplicate groups for a scan or specific run.
+ */
+export function GetDuplicateGroups(scanID: number, runID: number, limit: number, offset: number): $CancellablePromise<store$0.DuplicateGroupsPage> {
+    return $Call.ByID(3786429023, scanID, runID, limit, offset);
+}
+
+/**
+ * GetEmptyDirectories returns paginated empty inspected directories for a scan.
+ */
+export function GetEmptyDirectories(scanID: number, limit: number, offset: number): $CancellablePromise<store$0.FileQueryPage> {
+    return $Call.ByID(1039731234, scanID, limit, offset);
+}
+
+/**
+ * GetExtensionStats returns aggregated extension statistics for a scan.
+ */
+export function GetExtensionStats(scanID: number): $CancellablePromise<store$0.ExtensionStat[] | null> {
+    return $Call.ByID(3193002026, scanID);
+}
+
+/**
+ * GetLargestFiles returns the top-N largest files for a scan from the SQLite index.
+ */
+export function GetLargestFiles(scanID: number, limit: number): $CancellablePromise<store$0.EntryRecord[] | null> {
+    return $Call.ByID(1794332561, scanID, limit);
+}
+
+/**
+ * GetScanHistory returns paginated persisted scan history ordered newest first.
+ */
+export function GetScanHistory(limit: number, offset: number): $CancellablePromise<store$0.ScanHistoryPage> {
+    return $Call.ByID(727776085, limit, offset);
+}
+
+/**
+ * GetScanSummary returns summary metrics, category stats, and extension stats for a scan.
+ */
+export function GetScanSummary(scanID: number): $CancellablePromise<store$0.ScanSummary> {
+    return $Call.ByID(3327625669, scanID);
+}
+
+/**
+ * ListDrives returns all accessible logical drives and mounted volumes.
  */
 export function ListDrives(): $CancellablePromise<drives$0.DriveInfo[] | null> {
     return $Call.ByID(1165085091);
 }
 
 /**
- * ScanPath recursively scans the provided directory or drive path.
+ * OpenInFileManager reveals a file or opens a directory in the OS file manager.
+ */
+export function OpenInFileManager(path: string): $CancellablePromise<void> {
+    return $Call.ByID(501781458, path);
+}
+
+/**
+ * QueryFiles returns paginated files matching parameterized filters and whitelisted sorting.
+ */
+export function QueryFiles(req: store$0.FileQueryRequest): $CancellablePromise<store$0.FileQueryPage> {
+    return $Call.ByID(1866936593, req);
+}
+
+/**
+ * RequestPasswordReset triggers a Supabase password recovery email.
+ */
+export function RequestPasswordReset(email: string): $CancellablePromise<void> {
+    return $Call.ByID(910920281, email);
+}
+
+/**
+ * RestoreSession loads and validates/refreshes a stored session from the OS keyring.
+ */
+export function RestoreSession(): $CancellablePromise<auth$0.State> {
+    return $Call.ByID(4195455204);
+}
+
+/**
+ * ScanPath validates path and recursively scans it, streaming discovered metadata
+ * into the local SQLite storage index when available.
+ * If another scan is already running, the previous scan is explicitly canceled
+ * and waited on before the new scan begins so scans never overlap.
  */
 export function ScanPath(path: string): $CancellablePromise<scanner$0.ScanResult> {
     return $Call.ByID(3687860640, path);
+}
+
+/**
+ * SignIn authenticates a user with email and password via Supabase Auth.
+ */
+export function SignIn(email: string, password: string): $CancellablePromise<auth$0.State> {
+    return $Call.ByID(2323495908, email, password);
+}
+
+/**
+ * SignOut revokes the session and clears the OS keyring entry.
+ * Local SQLite scan history and metadata are preserved.
+ */
+export function SignOut(): $CancellablePromise<auth$0.State> {
+    return $Call.ByID(475150257);
+}
+
+/**
+ * SignUp registers a new user account via Supabase Auth.
+ */
+export function SignUp(email: string, password: string): $CancellablePromise<auth$0.SignUpResult> {
+    return $Call.ByID(2824853002, email, password);
 }

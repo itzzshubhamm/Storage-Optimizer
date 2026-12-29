@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -375,7 +376,7 @@ func (d stubDirEntry) Info() (fs.FileInfo, error) {
 
 func TestWalkerErrorAndSymlinkHandling(t *testing.T) {
 	root := filepath.Clean(`C:\virtual_root`)
-	w := newWalker(root, DefaultTopN, nil)
+	w := newWalker(42, root, DefaultTopN, DefaultProgressInterval, nil, nil, time.Now)
 	ctx := context.Background()
 
 	// Root directory entry.
@@ -444,5 +445,283 @@ func TestWalkerErrorAndSymlinkHandling(t *testing.T) {
 	}
 	if len(res.Errors) != 2 {
 		t.Errorf("len(Errors) = %d, want 2", len(res.Errors))
+	}
+	if res.ScanID != 42 {
+		t.Errorf("ScanID = %d, want 42", res.ScanID)
+	}
+}
+
+func TestWalkerIrregularEntriesSkipped(t *testing.T) {
+	root := filepath.Clean(`C:\virtual_root`)
+	w := newWalker(5, root, DefaultTopN, DefaultProgressInterval, nil, nil, time.Now)
+	ctx := context.Background()
+
+	rootEntry := stubDirEntry{name: "virtual_root", mode: fs.ModeDir, info: stubFileInfo{name: "virtual_root", mode: fs.ModeDir}}
+	if err := w.visit(ctx, root, rootEntry, nil); err != nil {
+		t.Fatalf("visit root: %v", err)
+	}
+
+	// Irregular non-directory entry (e.g., Windows AppExecLink or reparse alias).
+	irregFile := stubDirEntry{name: "alias.exe", mode: fs.ModeIrregular, info: stubFileInfo{name: "alias.exe", size: 999, mode: fs.ModeIrregular}}
+	if err := w.visit(ctx, filepath.Join(root, "alias.exe"), irregFile, nil); err != nil {
+		t.Fatalf("visit irregular file returned %v, want nil", err)
+	}
+
+	// Irregular directory entry must return fs.SkipDir.
+	irregDir := stubDirEntry{name: "irreg_dir", mode: fs.ModeDir | fs.ModeIrregular}
+	if err := w.visit(ctx, filepath.Join(root, "irreg_dir"), irregDir, nil); !errors.Is(err, fs.SkipDir) {
+		t.Fatalf("visit irregular dir returned %v, want fs.SkipDir", err)
+	}
+
+	// Regular file must still be counted.
+	realFile := stubDirEntry{name: "real.txt", mode: 0, info: stubFileInfo{name: "real.txt", size: 123}}
+	if err := w.visit(ctx, filepath.Join(root, "real.txt"), realFile, nil); err != nil {
+		t.Fatalf("visit real file: %v", err)
+	}
+
+	for len(w.stack) > 0 {
+		w.popFrame()
+	}
+	var res ScanResult
+	w.finalize(&res)
+
+	if res.TotalFiles != 1 || res.TotalBytes != 123 || res.TotalDirs != 0 || res.FailedPaths != 0 {
+		t.Errorf("unexpected result after skipping irregular entries: %+v", res)
+	}
+}
+
+func TestWalkerInaccessibleRootReturnsError(t *testing.T) {
+	root := filepath.Clean(`C:\locked_root`)
+	w := newWalker(9, root, DefaultTopN, DefaultProgressInterval, nil, nil, time.Now)
+	ctx := context.Background()
+
+	rootEntry := stubDirEntry{name: "locked_root", mode: fs.ModeDir, info: stubFileInfo{name: "locked_root", mode: fs.ModeDir}}
+	if err := w.visit(ctx, root, rootEntry, nil); err != nil {
+		t.Fatalf("visit root (1st call) returned %v", err)
+	}
+	err := w.visit(ctx, root, rootEntry, fs.ErrPermission)
+	if !errors.Is(err, ErrInaccessiblePath) {
+		t.Fatalf("err = %v, want errors.Is(_, ErrInaccessiblePath)", err)
+	}
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("err = %v, want errors.Is(_, fs.ErrPermission)", err)
+	}
+	if w.failedPaths != 1 {
+		t.Errorf("failedPaths = %d, want 1", w.failedPaths)
+	}
+}
+
+func TestScanProgressThrottlingMonotonicAndFinal(t *testing.T) {
+	root := filepath.Clean(`C:\virtual_root`)
+
+	var clockMu sync.Mutex
+	curTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	fakeNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curTime
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		curTime = curTime.Add(d)
+		clockMu.Unlock()
+	}
+
+	var events []Progress
+	w := newWalker(7, root, DefaultTopN, 150*time.Millisecond, func(p Progress) {
+		events = append(events, p)
+	}, nil, fakeNow)
+	ctx := context.Background()
+
+	// Initial emit (simulating start of walk).
+	w.emitForced(root)
+
+	rootEntry := stubDirEntry{name: "virtual_root", mode: fs.ModeDir, info: stubFileInfo{name: "virtual_root", mode: fs.ModeDir}}
+	if err := w.visit(ctx, root, rootEntry, nil); err != nil {
+		t.Fatalf("visit root: %v", err)
+	}
+
+	// Visit 5 files without advancing past 150ms: no mid-scan emits should happen.
+	for i := 0; i < 5; i++ {
+		advance(10 * time.Millisecond)
+		name := fmt.Sprintf("f%d.bin", i)
+		entry := stubDirEntry{name: name, mode: 0, info: stubFileInfo{name: name, size: 100}}
+		if err := w.visit(ctx, filepath.Join(root, name), entry, nil); err != nil {
+			t.Fatalf("visit %s: %v", name, err)
+		}
+	}
+	if len(events) != 1 {
+		t.Fatalf("got %d events before interval elapsed, want 1 (initial only)", len(events))
+	}
+
+	// Advance past 150ms; next file should trigger exactly one throttled emit.
+	advance(150 * time.Millisecond)
+	entry := stubDirEntry{name: "f5.bin", mode: 0, info: stubFileInfo{name: "f5.bin", size: 200}}
+	if err := w.visit(ctx, filepath.Join(root, "f5.bin"), entry, nil); err != nil {
+		t.Fatalf("visit f5.bin: %v", err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("got %d events after interval elapsed, want 2", len(events))
+	}
+
+	// Remaining files within the next window should be throttled again.
+	advance(20 * time.Millisecond)
+	entry2 := stubDirEntry{name: "f6.bin", mode: 0, info: stubFileInfo{name: "f6.bin", size: 50}}
+	if err := w.visit(ctx, filepath.Join(root, "f6.bin"), entry2, nil); err != nil {
+		t.Fatalf("visit f6.bin: %v", err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("got %d events inside throttle window, want 2", len(events))
+	}
+
+	// Final emit on cancel/error (pathOverride == "") must preserve the last visited path.
+	w.emitForced("")
+	if len(events) != 3 {
+		t.Fatalf("got %d total events, want 3", len(events))
+	}
+	if events[2].CurrentPath != filepath.Join(root, "f6.bin") {
+		t.Errorf("cancel final CurrentPath = %q, want %q", events[2].CurrentPath, filepath.Join(root, "f6.bin"))
+	}
+
+	// Final emit on completion passes root explicitly with exact final totals.
+	w.emitForced(root)
+	if len(events) != 4 {
+		t.Fatalf("got %d total events, want 4", len(events))
+	}
+
+	for i, ev := range events {
+		if ev.ScanID != 7 {
+			t.Errorf("event[%d].ScanID = %d, want 7", i, ev.ScanID)
+		}
+		if i > 0 {
+			prev := events[i-1]
+			if ev.TotalFiles < prev.TotalFiles || ev.TotalDirs < prev.TotalDirs ||
+				ev.TotalBytes < prev.TotalBytes || ev.FailedPaths < prev.FailedPaths {
+				t.Errorf("non-monotonic progress from %+v to %+v", prev, ev)
+			}
+		}
+	}
+
+	final := events[len(events)-1]
+	if final.TotalFiles != 7 || final.TotalBytes != 750 || final.CurrentPath != root {
+		t.Errorf("unexpected final progress event: %+v", final)
+	}
+}
+
+func TestScanProgressHeartbeatDuringSlowScan(t *testing.T) {
+	root := filepath.Clean(`C:\slow_root`)
+	heartbeatCh := make(chan Progress, 4)
+
+	w := newWalker(11, root, DefaultTopN, 20*time.Millisecond, func(p Progress) {
+		select {
+		case heartbeatCh <- p:
+		default:
+		}
+	}, nil, time.Now)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Seed an initial snapshot and emit.
+	w.updateSnapshot(filepath.Join(root, "stalled_dir"))
+	w.emitForced(filepath.Join(root, "stalled_dir"))
+	// Drain initial event.
+	<-heartbeatCh
+
+	stop := w.startHeartbeat(ctx)
+	select {
+	case ev := <-heartbeatCh:
+		if ev.ScanID != 11 {
+			t.Errorf("heartbeat ScanID = %d, want 11", ev.ScanID)
+		}
+		if ev.CurrentPath != filepath.Join(root, "stalled_dir") {
+			t.Errorf("heartbeat CurrentPath = %q, want stalled_dir", ev.CurrentPath)
+		}
+	case <-time.After(3 * time.Second):
+		stop()
+		t.Fatal("timed out waiting for heartbeat progress event")
+	}
+
+	// Stopping the heartbeat must wait for goroutine exit cleanly.
+	stop()
+	stop() // idempotent
+}
+
+func TestScanFinalProgressPreservesPathOnCancel(t *testing.T) {
+	root := t.TempDir()
+	subDir := filepath.Join(root, "sub")
+	createTestFile(t, filepath.Join(subDir, "a.bin"), 100)
+	createTestFile(t, filepath.Join(subDir, "b.bin"), 100)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var mu sync.Mutex
+	var events []Progress
+	var canceledOnce sync.Once
+	s := New(ScanOptions{
+		ScanID:           21,
+		ProgressInterval: time.Hour, // only initial + final should emit
+		OnProgress: func(p Progress) {
+			mu.Lock()
+			events = append(events, p)
+			mu.Unlock()
+			canceledOnce.Do(cancel)
+		},
+	})
+
+	res, err := s.Scan(ctx, root)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if !res.Canceled {
+		t.Fatal("expected res.Canceled = true")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) < 2 {
+		t.Fatalf("expected initial and final progress events, got %d: %+v", len(events), events)
+	}
+	for i, ev := range events {
+		if ev.ScanID != 21 {
+			t.Errorf("event[%d].ScanID = %d, want 21", i, ev.ScanID)
+		}
+	}
+	final := events[len(events)-1]
+	if final.TotalFiles != res.TotalFiles || final.TotalBytes != res.TotalBytes {
+		t.Errorf("final progress %+v does not match result %+v", final, res)
+	}
+}
+
+func TestScanAbsolutePathNormalization(t *testing.T) {
+	base := t.TempDir()
+	sub := filepath.Join(base, "rel_target")
+	createTestFile(t, filepath.Join(sub, "item.txt"), 42)
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	if err := os.Chdir(base); err != nil {
+		t.Fatalf("Chdir: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chdir(origWD)
+	})
+
+	res, err := New(ScanOptions{ScanID: 3}).Scan(context.Background(), "rel_target")
+	if err != nil {
+		t.Fatalf("Scan(relative) error: %v", err)
+	}
+	if !filepath.IsAbs(res.RootPath) {
+		t.Fatalf("RootPath = %q is not absolute", res.RootPath)
+	}
+	wantRoot := filepath.Clean(sub)
+	if res.RootPath != wantRoot {
+		t.Errorf("RootPath = %q, want %q", res.RootPath, wantRoot)
+	}
+	if len(res.LargestFiles) != 1 || !filepath.IsAbs(res.LargestFiles[0].Path) {
+		t.Errorf("expected absolute file path, got %+v", res.LargestFiles)
 	}
 }

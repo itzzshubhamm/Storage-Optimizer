@@ -7,6 +7,8 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"storage-pilot/app"
+	"storage-pilot/internal/auth"
+	"storage-pilot/internal/duplicates"
 	"storage-pilot/internal/scanner"
 )
 
@@ -15,12 +17,14 @@ var assets embed.FS
 
 func init() {
 	application.RegisterEvent[scanner.Progress]("scan:progress")
+	application.RegisterEvent[duplicates.Progress]("duplicate:progress")
+	application.RegisterEvent[auth.State]("auth:state")
 }
 
 func main() {
 	wailsApp := application.New(application.Options{
 		Name:        "StoragePilot",
-		Description: "Windows storage analyzer",
+		Description: "Cross-platform desktop storage analyzer",
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
 		},
@@ -29,8 +33,16 @@ func main() {
 		},
 	})
 
-	pilotService := app.New(func(p scanner.Progress) {
-		wailsApp.Event.Emit("scan:progress", p)
+	pilotService := app.NewWithCallbacks(app.Callbacks{
+		OnScanProgress: func(p scanner.Progress) {
+			wailsApp.Event.Emit("scan:progress", p)
+		},
+		OnDuplicateProgress: func(p duplicates.Progress) {
+			wailsApp.Event.Emit("duplicate:progress", p)
+		},
+		OnAuthState: func(s auth.State) {
+			wailsApp.Event.Emit("auth:state", s)
+		},
 	})
 	wailsApp.RegisterService(application.NewService(pilotService))
 

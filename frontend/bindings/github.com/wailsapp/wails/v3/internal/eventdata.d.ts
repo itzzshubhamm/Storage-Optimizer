@@ -7,11 +7,19 @@ import type { Events } from "@wailsio/runtime";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import type * as auth$0 from "../../../../../storage-pilot/internal/auth/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import type * as duplicates$0 from "../../../../../storage-pilot/internal/duplicates/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import type * as scanner$0 from "../../../../../storage-pilot/internal/scanner/models.js";
 
 declare module "@wailsio/runtime" {
     namespace Events {
         interface CustomEvents {
+            "auth:state": auth$0.State;
+            "duplicate:progress": duplicates$0.Progress;
             "scan:progress": scanner$0.Progress;
         }
     }
